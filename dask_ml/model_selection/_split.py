@@ -383,7 +383,11 @@ def train_test_split(
         If None, the random number generator is the RandomState instance used
         by `np.random`.
     shuffle : bool, default None
-        Whether to shuffle the data before splitting.
+        Whether to shuffle the data before splitting. For Dask DataFrames and
+        Series, rows are assigned to the train and test sets at random within
+        each partition. With ``shuffle=False``, each output preserves the
+        relative order of its rows. The outputs may contain noncontiguous rows,
+        and their fractions may differ from the requested values.
     blockwise : bool, default True.
         Whether to shuffle data only within blocks (True), or allow data to
         be shuffled between blocks (False). Shuffling between blocks can
