@@ -10,7 +10,7 @@ import sklearn.cluster
 from dask import compute
 from sklearn.base import BaseEstimator, TransformerMixin
 from sklearn.utils.extmath import squared_norm
-from sklearn.utils.validation import check_is_fitted
+from sklearn.utils.validation import check_is_fitted, validate_data
 
 from .._compat import blockwise
 from .._utils import draw_seed
@@ -174,7 +174,7 @@ class KMeans(TransformerMixin, BaseEstimator):
         self.n_init = n_init
 
     @_timed(_logger=logger)
-    def _check_array(self, X):
+    def _check_array(self, X, *, check_features=False):
         if isinstance(X, pd.DataFrame):
             X = X.values
 
@@ -188,6 +188,9 @@ class KMeans(TransformerMixin, BaseEstimator):
             accept_sparse=False,
             remove_zero_chunks=True,
         )
+
+        if check_features:
+            validate_data(self, X, reset=False, skip_check_array=True)
 
         if X.dtype == "int32":
             X = X.astype("float32")
@@ -229,7 +232,7 @@ class KMeans(TransformerMixin, BaseEstimator):
 
     def transform(self, X, y=None):
         check_is_fitted(self, "cluster_centers_")
-        X = self._check_array(X)
+        X = self._check_array(X, check_features=True)
         return euclidean_distances(X, self.cluster_centers_)
 
     def predict(self, X):
@@ -249,7 +252,7 @@ class KMeans(TransformerMixin, BaseEstimator):
             Index of the cluster each sample belongs to.
         """
         check_is_fitted(self, "cluster_centers_")
-        X = self._check_array(X)
+        X = self._check_array(X, check_features=True)
         labels = pairwise_distances_argmin_min(X, self.cluster_centers_)[0].astype(
             np.int32
         )

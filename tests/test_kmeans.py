@@ -13,7 +13,9 @@ import pytest
 import sklearn.datasets
 import sklearn.utils.extmath
 from dask.array.utils import assert_eq
+from dask.delayed import delayed
 from sklearn.cluster import KMeans as SKKMeans
+from sklearn.exceptions import NotFittedError
 from sklearn.utils.estimator_checks import check_estimator
 
 import dask_ml.cluster
@@ -22,15 +24,75 @@ from dask_ml.cluster._compat import _kmeans_plusplus
 from dask_ml.utils import assert_estimator_equal, row_norms
 
 
+@pytest.fixture
+def fitted_kmeans():
+    X = np.array([[0.0, 0.0], [0.1, 0.2], [4.0, 4.0], [4.1, 4.2]])
+    return DKKMeans(
+        n_clusters=2, init=X[[0, 2]], n_init=1, max_iter=2, random_state=0
+    ).fit(X)
+
+
+def _feature_count_input(X, kind):
+    if kind == "dask":
+        return da.from_array(X, chunks=(2, X.shape[1]))
+    if kind == "pandas":
+        return pd.DataFrame(X)
+    if kind == "dataframe":
+        return dd.from_pandas(pd.DataFrame(X), npartitions=2)
+    return X
+
+
+@pytest.mark.parametrize("method", ["predict", "transform"])
+@pytest.mark.parametrize("kind", ["numpy", "dask", "pandas", "dataframe"])
+@pytest.mark.parametrize("n_features", [1, 3])
+def test_kmeans_rejects_wrong_feature_count(fitted_kmeans, method, kind, n_features):
+    X = _feature_count_input(np.ones((4, n_features)), kind)
+    with pytest.raises(
+        ValueError, match=f"X has {n_features} features, but KMeans is expecting 2"
+    ):
+        getattr(fitted_kmeans, method)(X)
+    assert fitted_kmeans.n_features_in_ == 2
+
+
+@pytest.mark.parametrize("method", ["predict", "transform"])
+@pytest.mark.parametrize("kind", ["numpy", "dask", "pandas", "dataframe"])
+def test_kmeans_accepts_matching_feature_count(fitted_kmeans, method, kind):
+    X = np.array([[0.0, 0.0], [4.0, 4.0]])
+    expected = getattr(fitted_kmeans, method)(X)
+    actual = getattr(fitted_kmeans, method)(_feature_count_input(X, kind))
+    assert_eq(actual, expected)
+
+
+@pytest.mark.parametrize("method", ["predict", "transform"])
+@pytest.mark.parametrize("n_features", [1, 3])
+def test_kmeans_rejects_feature_count_before_compute(fitted_kmeans, method, n_features):
+    def crash():
+        raise RuntimeError("input computed")
+
+    X = da.from_delayed(delayed(crash)(), shape=(4, n_features), dtype=float)
+    with pytest.raises(ValueError, match=f"X has {n_features} features"):
+        getattr(fitted_kmeans, method)(X)
+
+
+@pytest.mark.parametrize("method", ["predict", "transform"])
+def test_kmeans_feature_count_unfitted(method):
+    with pytest.raises(NotFittedError):
+        getattr(DKKMeans(), method)(np.ones((4, 3)))
+
+
+@pytest.mark.parametrize("kind", ["numpy", "dask", "pandas", "dataframe"])
+def test_kmeans_refit_resets_feature_count(fitted_kmeans, kind):
+    X = np.array([[0.0] * 3, [0.1] * 3, [4.0] * 3, [4.1] * 3])
+    fitted_kmeans.set_params(init=X[[0, 2]])
+    fitted_kmeans.fit(_feature_count_input(X, kind))
+    assert fitted_kmeans.n_features_in_ == 3
+    assert_eq(fitted_kmeans.predict(X), np.array([0, 0, 1, 1], dtype=np.int32))
+
+
 def test_check_estimator():
     with warnings.catch_warnings(record=True):
         warnings.simplefilter("ignore", RuntimeWarning)
-        check_estimator(
-            DKKMeans(),
-            expected_failed_checks={
-                "check_n_features_in_after_fitting": "https://github.com/dask/dask-ml/pull/1008"
-            },
-        )
+        check_estimator(DKKMeans())
 
 
 def test_row_norms(X_blobs):
