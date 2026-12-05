@@ -135,6 +135,30 @@ def _create_model(model: Model, ident: Int, **params: Params) -> Tuple[Model, Me
         return model, {"model_id": ident, "params": params, "partial_fit_calls": 0}
 
 
+def _persist(client, *args, **kwargs):
+    # Persist array inputs or model/score mappings as a flat sequence of Dask
+    # collections. Leave concrete inputs and existing Futures untouched.
+    collections = [
+        value
+        for arg in args
+        for value in (arg.values() if isinstance(arg, dict) else [arg])
+        if dask.is_dask_collection(value)
+    ]
+    if not collections:
+        return args
+    persisted = iter(client.persist(collections, **kwargs))
+
+    def replace(value):
+        return next(persisted) if dask.is_dask_collection(value) else value
+
+    return tuple(
+        {key: replace(value) for key, value in arg.items()}
+        if isinstance(arg, dict)
+        else replace(arg)
+        for arg in args
+    )
+
+
 async def _fit(
     model: Model,
     params: Union[List[Params], ParameterSampler, ParameterGrid],
@@ -189,7 +213,9 @@ async def _fit(
     if isinstance(y_test, dd.Series):
         y_test = y_test.to_dask_array()
 
-    X_train, y_train, X_test, y_test = dask.persist(X_train, y_train, X_test, y_test)
+    X_train, y_train, X_test, y_test = _persist(
+        client, X_train, y_train, X_test, y_test
+    )
 
     if isinstance(X_test, da.Array):
         X_test = client.compute(X_test)
@@ -256,14 +282,14 @@ async def _fit(
             "scores": {k: v for k, v in _scores.items() if not isinstance(v, Future)},
             "specs": {k: v for k, v in _specs.items() if not isinstance(v, Future)},
         }
-        models_p, scores_p, specs_p = dask.persist(*list(to_persist.values()))
+        models_p, scores_p, specs_p = _persist(client, *list(to_persist.values()))
         # Update with keys not present, which should just be futures
         _models = {**_models, **models_p}
         _scores = {**_scores, **scores_p}
         _specs = {**_specs, **specs_p}
     else:
-        _models, _scores, _specs = dask.persist(
-            _models, _scores, _specs, priority={tuple(_specs.values()): -1}
+        _models, _scores, _specs = _persist(
+            client, _models, _scores, _specs, priority={tuple(_specs.values()): -1}
         )
     _models = {k: list(v.dask.values())[0] for k, v in _models.items()}
     _scores = {k: list(v.dask.values())[0] for k, v in _scores.items()}
@@ -339,15 +365,17 @@ async def _fit(
                 },
                 "specs": {k: v for k, v in _specs.items() if not isinstance(v, Future)},
             }
-            models2_p, scores2_p, specs2_p = dask.persist(*list(to_persist.values()))
+            models2_p, scores2_p, specs2_p = _persist(
+                client, *list(to_persist.values())
+            )
             # Update with keys not present, which should just be futures
             _models2 = {**_models, **models2_p}
             _scores2 = {**_scores, **scores2_p}
             _specs2 = {**_specs, **specs2_p}
 
         else:
-            _models2, _scores2, _specs2 = dask.persist(
-                _models, _scores, _specs, priority={tuple(_specs.values()): -1}
+            _models2, _scores2, _specs2 = _persist(
+                client, _models, _scores, _specs, priority={tuple(_specs.values()): -1}
             )
 
         _models2 = {
