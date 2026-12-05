@@ -27,24 +27,42 @@ from sklearn.linear_model import SGDClassifier
 from sklearn.model_selection import ParameterGrid, ParameterSampler
 from sklearn.utils import check_random_state
 
-from dask_ml._compat import DASK_2025_3_0, SK_LOG_LOSS
+from dask_ml._compat import SK_LOG_LOSS
 from dask_ml.datasets import make_classification
 from dask_ml.model_selection import (
     HyperbandSearchCV,
     IncrementalSearchCV,
     InverseDecaySearchCV,
 )
-from dask_ml.model_selection._incremental import _partial_fit, _score, fit
+from dask_ml.model_selection._incremental import _partial_fit, _persist, _score, fit
 from dask_ml.model_selection.utils_test import LinearFunction, _MaybeLinearFunction
 from dask_ml.utils import ConstantFunction
 
 pytestmark = [
-    pytest.mark.skipif(
-        DASK_2025_3_0,
-        reason="https://github.com/dask/dask-ml/issues/1016",
-    ),
     pytest.mark.filterwarnings("ignore:decay_rate"),
 ]  # decay_rate warnings are tested in test_incremental_warns.py
+
+
+@gen_cluster(client=True)
+async def test_persist_collections_and_futures(c, s, a, b):
+    future = c.submit(lambda: 7)
+    delayed = da.arange(12, chunks=4).sum().to_delayed().item()
+    concrete = np.arange(3)
+    result, array, unchanged = _persist(
+        c,
+        {"existing": future, "new": delayed, "empty": {}},
+        da.arange(3, chunks=2),
+        concrete,
+    )
+
+    assert result["existing"] is future
+    assert result["empty"] == {}
+    assert isinstance(list(result["new"].dask.values())[0], Future)
+    assert await c.compute(result["new"]) == 66
+    np.testing.assert_array_equal(await c.compute(array), concrete)
+    assert unchanged is concrete
+    assert await result["existing"] == 7
+    assert _persist(c, {}, future) == ({}, future)
 
 
 @pytest.mark.skip(
