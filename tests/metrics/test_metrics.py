@@ -1,7 +1,9 @@
 import dask
 import dask.array as da
+import dask.dataframe as dd
 import numpy as np
 import numpy.testing as npt
+import pandas as pd
 import pytest
 import sklearn
 import sklearn.linear_model
@@ -83,9 +85,7 @@ def test_pairwise_kernels(kernel):
     assert_eq(r1, r2)
 
 
-@pytest.mark.skip(
-    reason="FutureWarning: Setting the eps parameter is deprecated and will be removed"
-)
+@pytest.mark.filterwarnings("ignore:Labels passed were:UserWarning")
 @pytest.mark.parametrize("sample_weight", [True, False])
 @pytest.mark.parametrize("normalize", [True, False])
 @pytest.mark.parametrize("labels", [[0, 1], [0, 1, 3], [1, 0]])
@@ -127,9 +127,6 @@ def test_log_loss(labels, normalize, sample_weight, daskify):
     assert_eq(a, b)
 
 
-@pytest.mark.skip(
-    reason="FutureWarning: Setting the eps parameter is deprecated and will be removed"
-)
 @pytest.mark.parametrize(
     "yhat",
     [
@@ -146,6 +143,77 @@ def test_log_loss_shape(yhat):
     a = sklearn.metrics.log_loss(y, yhat)
     b = dask_ml.metrics.log_loss(y, yhat, labels=labels)
     assert_eq(a, b)
+
+
+@pytest.mark.parametrize("normalize", [True, False])
+@pytest.mark.parametrize("use_weights", [True, False])
+def test_log_loss_mixed_dask_types(normalize, use_weights):
+    # https://github.com/dask/dask-ml/issues/976
+    y_true_np = np.array([True, False, True, False, True])
+    y_pred_1d_np = np.array([0.1, 0.9, 0.2, 0.8, 0.4])
+    y_pred_2d_np = np.array(
+        [[0.9, 0.1], [0.1, 0.9], [0.8, 0.2], [0.2, 0.8], [0.6, 0.4]]
+    )
+    weights_np = np.array([1.0, 2.0, 1.5, 0.5, 1.25])
+
+    y_true_s = dd.from_pandas(pd.Series(y_true_np), npartitions=2)
+    y_pred_1d_s = dd.from_pandas(pd.Series(y_pred_1d_np), npartitions=2)
+    y_pred_2d_df = dd.from_pandas(pd.DataFrame(y_pred_2d_np), npartitions=2)
+    # Match the unequal (3, 2) partition sizes produced by npartitions=2
+    y_true_a = da.from_array(y_true_np, chunks=((3, 2),))
+    y_pred_1d_a = da.from_array(y_pred_1d_np, chunks=((3, 2),))
+    y_pred_2d_a = da.from_array(y_pred_2d_np, chunks=((3, 2), (2,)))
+    sw_s = dd.from_pandas(pd.Series(weights_np), npartitions=2) if use_weights else None
+    sw_np = weights_np if use_weights else None
+
+    expected_1d = sklearn.metrics.log_loss(
+        y_true_np, y_pred_1d_np, normalize=normalize, sample_weight=sw_np
+    )
+    expected_2d = sklearn.metrics.log_loss(
+        y_true_np, y_pred_2d_np, normalize=normalize, sample_weight=sw_np, labels=[0, 1]
+    )
+
+    # Mixed Series/Array and Series/Series (1D)
+    assert_eq(
+        dask_ml.metrics.log_loss(
+            y_true_s, y_pred_1d_a, normalize=normalize, sample_weight=sw_s
+        ),
+        expected_1d,
+    )
+    assert_eq(
+        dask_ml.metrics.log_loss(
+            y_true_a, y_pred_1d_s, normalize=normalize, sample_weight=sw_s
+        ),
+        expected_1d,
+    )
+    assert_eq(
+        dask_ml.metrics.log_loss(
+            y_true_s, y_pred_1d_s, normalize=normalize, sample_weight=sw_s
+        ),
+        expected_1d,
+    )
+
+    # 1D Series y_true with 2D Array or DataFrame y_pred (unknown chunk sizes)
+    assert_eq(
+        dask_ml.metrics.log_loss(
+            y_true_s,
+            y_pred_2d_a,
+            normalize=normalize,
+            sample_weight=sw_s,
+            labels=[0, 1],
+        ),
+        expected_2d,
+    )
+    assert_eq(
+        dask_ml.metrics.log_loss(
+            y_true_s,
+            y_pred_2d_df,
+            normalize=normalize,
+            sample_weight=sw_s,
+            labels=[0, 1],
+        ),
+        expected_2d,
+    )
 
 
 @pytest.mark.skip(

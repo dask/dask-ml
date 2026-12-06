@@ -2,6 +2,7 @@ from typing import Optional
 
 import dask
 import dask.array as da
+import dask.dataframe as dd
 import numpy as np
 import sklearn.metrics
 import sklearn.utils.multiclass
@@ -107,24 +108,37 @@ def _log_loss_inner(
     )
 
 
-def log_loss(
-    y_true, y_pred, eps=1e-15, normalize=True, sample_weight=None, labels=None
-):
+def _to_dask_array(x):
+    if isinstance(x, (dd.Series, dd.DataFrame)):
+        return x.to_dask_array()
+    return x
+
+
+def _block_len(x: ArrayLike) -> np.ndarray:
+    return np.array([len(x)], dtype="i8")
+
+
+def log_loss(y_true, y_pred, normalize=True, sample_weight=None, labels=None):
     if not (dask.is_dask_collection(y_true) and dask.is_dask_collection(y_pred)):
         return sklearn.metrics.log_loss(
             y_true,
             y_pred,
-            eps=eps,
             normalize=normalize,
             sample_weight=sample_weight,
             labels=labels,
         )
 
+    y_true = _to_dask_array(y_true)
+    y_pred = _to_dask_array(y_pred)
+    sample_weight_1d = _to_dask_array(sample_weight)
+    sample_weight_arg = sample_weight_1d
+    y_true_orig = y_true
+
     if y_pred.ndim > 1 and y_true.ndim == 1:
-        y_true = y_true.reshape(-1, 1)
+        y_true = y_true[:, None]
         drop_axis: Optional[int] = 1
-        if sample_weight is not None:
-            sample_weight = sample_weight.reshape(-1, 1)
+        if sample_weight_arg is not None:
+            sample_weight_arg = sample_weight_arg[:, None]
     else:
         drop_axis = None
 
@@ -132,20 +146,24 @@ def log_loss(
         _log_loss_inner,
         y_true,
         y_pred,
-        sample_weight,
+        sample_weight_arg,
         chunks=(1,),
         drop_axis=drop_axis,
         dtype="f8",
-        eps=eps,
         normalize=normalize,
         labels=labels,
     )
-    if normalize and sample_weight is not None:
-        sample_weight = sample_weight.ravel()
-        block_weights = sample_weight.map_blocks(np.sum, chunks=(1,), keepdims=True)
+    if normalize and sample_weight_1d is not None:
+        block_weights = sample_weight_1d.map_blocks(np.sum, chunks=(1,), keepdims=True)
         return da.average(result, 0, weights=block_weights)
     elif normalize:
-        return result.mean()
+        count_drop_axis = (
+            list(range(1, y_true_orig.ndim)) if y_true_orig.ndim > 1 else None
+        )
+        block_counts = y_true_orig.map_blocks(
+            _block_len, chunks=(1,), drop_axis=count_drop_axis, dtype="i8"
+        )
+        return da.average(result, 0, weights=block_counts)
     else:
         return result.sum()
 
