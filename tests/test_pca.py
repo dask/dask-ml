@@ -121,6 +121,19 @@ def test_no_empty_slice_warning():
     assert len(w) == 0
 
 
+@pytest.mark.parametrize("dtype", [np.float32, np.float64])
+def test_whitening_constant_feature(dtype):
+    X = np.array([[0, 0], [1, 0], [2, 0], [3, 0]], dtype=dtype)
+    dX = da.from_array(X, chunks=(2, 2))
+    pca = dd.PCA(n_components=2, whiten=True, svd_solver="full").fit(dX)
+    transformed = pca.transform(dX)
+
+    assert isinstance(transformed, da.Array)
+    result = transformed.compute()
+    np.testing.assert_array_equal(result[:, 1], 0)
+    np.testing.assert_allclose(result[:, 0].std(ddof=1), 1, rtol=1e-6)
+
+
 @pytest.mark.skip(reason="Arrays are not almost equal to 1 decimals")
 def test_whitening():
     # Check that PCA output has unit-variance

@@ -377,7 +377,9 @@ class PCA(sklearn.decomposition.PCA):
             X = X - self.mean_
         X_transformed = da.dot(X, self.components_.T)
         if self.whiten:
-            X_transformed /= np.sqrt(self.explained_variance_)
+            # Constant components have zero scale in rank-deficient data.
+            scale = np.sqrt(self.explained_variance_)
+            X_transformed /= np.maximum(scale, np.finfo(scale.dtype).eps)
         return X_transformed
 
     def fit_transform(self, X, y=None):
