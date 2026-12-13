@@ -96,9 +96,8 @@ class ShuffleSplit(BaseCrossValidator):
 
     .. warning::
 
-       By default, this performs a blockwise-shuffle. That is,
-       each block is shuffled internally, but data are not shuffled
-       between blocks. If your data is ordered, then set ``blockwise=False``.
+       This only shuffles data within each block, not between blocks.
+       Shuffling between blocks is not implemented.
 
     Note: contrary to other cross-validation strategies, random splits
     do not guarantee that all folds will be different, although this is
@@ -122,9 +121,8 @@ class ShuffleSplit(BaseCrossValidator):
         the value is automatically set to the complement of the test size.
 
     blockwise : bool, default True
-        Whether to shuffle data only within blocks (True), or allow data to
-        be shuffled between blocks (False). Shuffling between blocks can
-        be much more expensive, especially in distributed environments.
+        Only ``True`` is supported. When iterating over the splits,
+        ``blockwise=False`` raises ``NotImplementedError``.
 
     random_state : int, RandomState instance or None, optional (default=None)
         If int, random_state is the seed used by the random number generator;
@@ -384,15 +382,11 @@ def train_test_split(
         by `np.random`.
     shuffle : bool, default None
         Whether to shuffle the data before splitting.
-    blockwise : bool, default True.
-        Whether to shuffle data only within blocks (True), or allow data to
-        be shuffled between blocks (False). Shuffling between blocks can
-        be much more expensive, especially in distributed environments.
-
-        The default is ``True``, data are only shuffled within blocks.
-        For Dask Arrays, set ``blockwise=False`` to shuffle data between
-        blocks as well. For Dask DataFrames, ``blockwise=False`` is not
-        currently supported and a ``ValueError`` will be raised.
+    blockwise : bool, default True
+        When shuffling Dask inputs, shuffle within blocks only.
+        Shuffling between blocks with ``blockwise=False`` is not implemented
+        and raises ``NotImplementedError`` for Dask Arrays, DataFrames, and
+        Series.
 
     convert_mixed_types : bool, default False
         Whether to convert dask DataFrames and Series to dask Arrays when

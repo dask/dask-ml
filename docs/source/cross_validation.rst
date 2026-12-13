@@ -31,7 +31,8 @@ for two reasons:
 
 First, **the Dask version shuffles blockwise**.
 In a distributed setting, shuffling *between* blocks may require sending large amounts of data between machines, which can be slow.
-However, if there's a strong pattern in your data, you'll want to perform a full shuffle.
+If your data are ordered and need a full shuffle, shuffle them separately before splitting.
+The Dask splitter does not implement shuffling between blocks with ``blockwise=False``.
 
 Second, the Dask version avoids allocating large intermediate NumPy arrays storing the indexes for slicing.
 For very large datasets, creating and transmitting ``np.arange(n_samples)`` can be expensive.
