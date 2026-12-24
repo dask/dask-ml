@@ -596,6 +596,8 @@ class DummyEncoder(BaseEstimator, TransformerMixin):
     columns_ : Index
         The columns in the training data before dummy encoding
 
+    input_dtypes_ : Series
+        The input column dtypes in the training data.
     transformed_columns_ : Index
         The columns in the training data after dummy encoding
 
@@ -682,6 +684,7 @@ class DummyEncoder(BaseEstimator, TransformerMixin):
         self
         """
         self.columns_ = X.columns
+        self.input_dtypes_ = X.dtypes.copy()
         columns = self.columns
         if columns is None:
             columns = X.select_dtypes(include=["category"]).columns
@@ -723,7 +726,10 @@ class DummyEncoder(BaseEstimator, TransformerMixin):
     def transform(
         self, X: DataFrameType, y: Optional[Union[ArrayLike, SeriesType]] = None
     ) -> DataFrameType:
-        """Dummy encode the categorical columns in X
+        """Dummy encode the categorical columns in X.
+
+        Column dtypes and categorical levels (including their order) must
+        match those seen during fit.
 
         Parameters
         ----------
@@ -740,6 +746,17 @@ class DummyEncoder(BaseEstimator, TransformerMixin):
                 "Columns of 'X' do not match the training "
                 "columns. Got {!r}, expected {!r}".format(X.columns, self.columns_)
             )
+        for (column, dtype), expected in zip(X.dtypes.items(), self.input_dtypes_):
+            matches = pd.api.types.is_dtype_equal(dtype, expected)
+            if matches and isinstance(expected, pd.CategoricalDtype):
+                # Unordered categorical dtypes compare equal even when their
+                # levels are permuted, but dummy column positions depend on order.
+                matches = dtype.categories.equals(expected.categories)
+            if not matches:
+                raise ValueError(
+                    f"Dtype or categories of column {column!r} do not match "
+                    f"the training data. Got {dtype!r}, expected {expected!r}."
+                )
         if isinstance(X, pd.DataFrame):
             return pd.get_dummies(X, drop_first=self.drop_first, columns=self.columns)
         elif isinstance(X, dd.DataFrame):
