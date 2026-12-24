@@ -75,6 +75,7 @@ class CheckXClassifier(BaseEstimator):
     def fit(self, X, y):
         assert (X == self.expected_X).all()
         assert len(X) == len(y)
+        self.n_features_in_ = X.shape[1]
         return self
 
     def predict(self, X):

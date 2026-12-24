@@ -22,7 +22,7 @@ from sklearn.decomposition import PCA
 from sklearn.ensemble import RandomForestClassifier
 from sklearn.exceptions import FitFailedWarning, NotFittedError
 from sklearn.feature_selection import SelectKBest
-from sklearn.linear_model import LogisticRegression
+from sklearn.linear_model import LogisticRegression, Ridge
 from sklearn.model_selection import (
     GridSearchCV,
     GroupKFold,
@@ -40,6 +40,7 @@ from sklearn.model_selection import (
 )
 from sklearn.model_selection._split import _CVIterableWrapper
 from sklearn.pipeline import FeatureUnion, Pipeline
+from sklearn.preprocessing import MinMaxScaler, StandardScaler
 from sklearn.svm import SVC
 
 import dask_ml.model_selection as dcv
@@ -496,10 +497,6 @@ def check_scores_all_nan(gs, bad_param, score_key="score"):
     )
 
 
-@pytest.mark.skip(
-    reason="AttributeError: 'NoneType' object has no attribute 'transform'"
-)
-@pytest.mark.xfail(reason="https://github.com/dask/dask-ml/issues/672")
 @pytest.mark.parametrize(
     "weights", [None, (None, {"tr0": 2, "tr2": 3}, {"tr0": 2, "tr2": 4})]
 )
@@ -521,7 +518,7 @@ def test_feature_union(weights):
         p = {}
         for n, c in enumerate(constants):
             if c is None:
-                p["tr%d" % n] = None
+                p["tr%d" % n] = "drop"
             elif n == 3:  # 3rd is always an estimator
                 p["tr%d" % n] = ScalingTransformer(c)
             else:
@@ -535,7 +532,7 @@ def test_feature_union(weights):
         p2["est"] = [CheckXClassifier(sol[0])]
         grid.append(p2)
 
-    # Need to recreate the union after setting estimators to `None` above
+    # Need to recreate the union after setting estimators to `drop` above
     union = FeatureUnion(
         [
             ("tr0", ScalingTransformer()),
@@ -548,6 +545,47 @@ def test_feature_union(weights):
     gs = dcv.GridSearchCV(pipe, param_grid=grid, refit=False, cv=2, n_jobs=1)
 
     gs.fit(X, y)
+    np.testing.assert_allclose(
+        gs.cv_results_["mean_test_score"], [sol[0].sum() for sol in sols]
+    )
+
+
+@pytest.mark.parametrize("daskify", [False, True])
+def test_feature_union_drop_grid_scores(daskify):
+    X = np.array([[i, (i % 3) + 1] for i in range(12)], dtype=float)
+    y = 0.75 * X[:, 0] - 2 * X[:, 1]
+    pipe = Pipeline(
+        [
+            (
+                "union",
+                FeatureUnion([("scale", "drop"), ("minmax", MinMaxScaler())]),
+            ),
+            ("ridge", Ridge()),
+        ]
+    )
+    # A missing parameter should use the default "drop"; an explicit
+    # replacement can either provide an estimator or remove a transformer.
+    grid = [
+        {"ridge__alpha": [0.1, 1.0]},
+        {
+            "union__scale": [StandardScaler()],
+            "union__minmax": ["drop", MinMaxScaler()],
+            "ridge__alpha": [0.1, 1.0],
+        },
+    ]
+    kwargs = dict(
+        param_grid=grid, cv=3, scoring="neg_mean_squared_error", return_train_score=True
+    )
+    expected = GridSearchCV(pipe, **kwargs).fit(X, y)
+    X_fit = da.from_array(X, chunks=(4, 2)) if daskify else X
+    y_fit = da.from_array(y, chunks=4) if daskify else y
+    actual = dcv.GridSearchCV(pipe, scheduler="sync", **kwargs).fit(X_fit, y_fit)
+    for field in ("mean_test_score", "mean_train_score"):
+        np.testing.assert_allclose(
+            actual.cv_results_[field], expected.cv_results_[field]
+        )
+    assert actual.best_index_ == expected.best_index_
+    np.testing.assert_allclose(actual.predict(X), expected.predict(X))
 
 
 def test_feature_union_fit_failure():

@@ -651,8 +651,10 @@ def _do_fit_step(
             if sub_est is MISSING:
                 sub_est = step
 
-            # If an estimator is `None`, there's nothing to do
-            if sub_est is None:
+            # A dropped FeatureUnion transformer contributes no columns.
+            if sub_est is None or (
+                not none_passthrough and isinstance(sub_est, str) and sub_est == "drop"
+            ):
                 nones = dict.fromkeys(ids, None)
                 new_fits.update(nones)
                 if is_transform:
