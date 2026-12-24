@@ -6,7 +6,7 @@ import numpy as np
 import pandas as pd
 import pytest
 from dask.delayed import Delayed
-from sklearn.base import clone
+from sklearn.base import BaseEstimator, clone
 from sklearn.ensemble import RandomForestClassifier
 from sklearn.linear_model import SGDClassifier
 
@@ -116,3 +116,50 @@ def test_no_partial_fit_raises():
     X, y = make_classification(chunks=50)
     with pytest.raises(ValueError, match="RandomForestClassifier"):
         fit(RandomForestClassifier(), X, y)
+
+
+class _BatchRecorder(BaseEstimator):
+    def fit(self, X, y=None):
+        return self.partial_fit(X, y)
+
+    def score(self, X, y=None):
+        return 0.0
+
+    def partial_fit(self, X, y=None):
+        assert isinstance(X, np.ndarray)
+        assert isinstance(y, np.ndarray)
+        if not hasattr(self, "batches_"):
+            self.batches_ = []
+        self.batches_.append((X.copy(), y.copy()))
+        return self
+
+
+@pytest.mark.parametrize("shape", [(7,), (7, 2), (7, 2, 3), (7, 2, 3, 4)])
+@pytest.mark.parametrize("chunk_size", [2, 3])
+@pytest.mark.parametrize("shuffle_blocks", [False, True])
+def test_incremental_sample_chunks(shape, chunk_size, shuffle_blocks):
+    data = np.arange(np.prod(shape), dtype=np.float64).reshape(shape)
+    labels = np.arange(shape[0])
+    X = da.from_array(data, chunks=(chunk_size,) + shape[1:])
+    y = da.from_array(labels, chunks=(chunk_size,))
+    model = Incremental(
+        _BatchRecorder(), shuffle_blocks=shuffle_blocks, random_state=42
+    ).fit(X, y)
+
+    batches = model.estimator_.batches_
+    order = list(range(X.numblocks[0]))
+    if shuffle_blocks:
+        np.random.RandomState(42).shuffle(order)
+    assert len(batches) == len(order)
+    for (received_X, received_y), i in zip(batches, order):
+        positions = slice(i * chunk_size, (i + 1) * chunk_size)
+        np.testing.assert_array_equal(received_X, data[positions])
+        np.testing.assert_array_equal(received_y, labels[positions])
+
+
+@pytest.mark.parametrize("chunks", [(2, 1, 3), (2, 2, 1)])
+def test_incremental_sample_chunks_multiblock_features(chunks):
+    X = da.from_array(np.arange(42).reshape(7, 2, 3), chunks=chunks)
+    y = da.from_array(np.arange(7), chunks=(2,))
+    with pytest.raises(ValueError, match="chunked only along the first axis"):
+        Incremental(_BatchRecorder()).fit(X, y)
