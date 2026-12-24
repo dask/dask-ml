@@ -44,7 +44,8 @@ def fit(
     model: sklearn model
         Any model supporting partial_fit interface
     x: dask Array
-        Two dimensional array, likely tall and skinny
+        Array of samples, likely tall and skinny. Higher-dimensional arrays
+        must be chunked only along the first axis.
     y: dask Array
         One dimensional array with same chunks as x's rows
     compute : bool
@@ -105,7 +106,11 @@ def fit(
     name = "fit-" + dask.base.tokenize(model, x, y, kwargs, order)
 
     if hasattr(x, "chunks") and x.ndim > 1:
-        x_extra = (0,)
+        if x.ndim > 2 and any(n != 1 for n in x.numblocks[1:]):
+            raise ValueError(
+                "Higher-dimensional inputs must be chunked only along the first axis."
+            )
+        x_extra = (0,) * (x.ndim - 1)
     else:
         x_extra = ()
 
