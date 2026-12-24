@@ -443,6 +443,66 @@ class TestDummyEncoder:
             result, df = compute(result, df)
         tm.assert_frame_equal(result, dummy)
 
+    @pytest.mark.parametrize("npartitions", [0, 1, 2])
+    @pytest.mark.parametrize("drop_first", [False, True])
+    @pytest.mark.parametrize(
+        "change",
+        [
+            "reordered",
+            "extra",
+            "missing",
+            "different",
+            "ordered",
+            "not_categorical",
+            "numeric_dtype",
+            "matching",
+        ],
+    )
+    def test_transform_input_schema(self, npartitions, drop_first, change):
+        train = pd.DataFrame(
+            {
+                "a": pd.Categorical([1, 2, 1, 2], categories=[1, 2, 3]),
+                "b": np.array([3, 4, 5, 6], dtype="int64"),
+            }
+        )
+        test = train.copy()
+        categories = {
+            "reordered": [3, 2, 1],
+            "extra": [1, 2, 3, 4],
+            "missing": [1, 2],
+            "different": [1, 2, 4],
+        }
+        if change in categories:
+            test["a"] = test["a"].cat.set_categories(categories[change])
+        elif change == "ordered":
+            test["a"] = test["a"].cat.as_ordered()
+        elif change == "not_categorical":
+            test["a"] = test["a"].astype("int64")
+        elif change == "numeric_dtype":
+            test["b"] = test["b"].astype("float64")
+        elif change == "matching":
+            test["a"] = pd.Categorical([3, 2, 3, 1], categories=[1, 2, 3])
+
+        expected = pd.get_dummies(test, drop_first=drop_first)
+        if npartitions:
+            train = dd.from_pandas(train, npartitions=npartitions)
+            test = dd.from_pandas(test, npartitions=npartitions)
+        encoder = dpp.DummyEncoder(drop_first=drop_first).fit(train)
+
+        if change == "matching":
+            with dask.callbacks.Callback(
+                start=lambda _: pytest.fail("transform must stay lazy")
+            ):
+                result = encoder.transform(test)
+            assert result.columns.equals(encoder.transformed_columns_)
+            assert_eq_df(result, expected)
+        else:
+            with dask.callbacks.Callback(
+                start=lambda _: pytest.fail("schema validation must stay lazy")
+            ):
+                with pytest.raises(ValueError, match="training"):
+                    encoder.transform(test)
+
     def test_da(self):
         a = dd.from_pandas(dummy, npartitions=2)
         de = dpp.DummyEncoder()
