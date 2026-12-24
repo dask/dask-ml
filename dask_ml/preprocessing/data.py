@@ -776,12 +776,12 @@ class DummyEncoder(BaseEstimator, TransformerMixin):
 
             X = dd.from_dask_array(X, columns=self.transformed_columns_)
 
-        big = isinstance(X, dd.DataFrame)
-
-        if big:
-            divisions = np.array(X.divisions)
-            divisions[-1] = divisions[-1] + 1
-            chunks = tuple(divisions[1:] - divisions[:-1])
+        if isinstance(X, dd.DataFrame):
+            # Divisions are index bounds, not partition lengths. Decode locally
+            # to preserve each partition's labels, including unknown divisions.
+            return X.map_partitions(
+                self.inverse_transform, meta=self.inverse_transform(X._meta)
+            )
 
         non_cat = X[list(self.non_categorical_columns_)]
 
@@ -796,42 +796,21 @@ class DummyEncoder(BaseEstimator, TransformerMixin):
 
             # use .values to avoid warning from pandas
             cols_slice = list(X.columns[slice_])
-            if big:
-                inds = X[cols_slice].to_dask_array(lengths=chunks)
-            else:
-                inds = X[cols_slice].values
+            inds = X[cols_slice].values
             codes = inds.argmax(1)
 
             if self.drop_first:
                 codes += 1
                 codes[(inds == 0).all(1)] = 0
 
-            if big:
-                # dask
-                codes._chunks = (chunks,)
-                # Need a Categorical.from_codes for dask
-                series = (
-                    dd.from_dask_array(codes, columns=col)
-                    .astype("category")
-                    .cat.set_categories(np.arange(len(categories)), ordered=ordered)
-                    .cat.rename_categories(categories)
-                )
-                # Bug in pandas <= 0.20.3 lost name
-                if series.name is None:
-                    series.name = col
-            else:
-                # pandas
-                series = pd.Series(
-                    pd.Categorical.from_codes(codes, categories, ordered=ordered),
-                    name=col,
-                )
+            series = pd.Series(
+                pd.Categorical.from_codes(codes, categories, ordered=ordered),
+                index=X.index,
+                name=col,
+            )
 
             cats.append(series)
-        if big:
-            df = dd.concat([non_cat] + cats, axis=1)[list(self.columns_)]
-        else:
-            df = pd.concat([non_cat] + cats, axis=1)[self.columns_]
-        return df
+        return pd.concat([non_cat] + cats, axis=1)[self.columns_]
 
 
 class OrdinalEncoder(BaseEstimator, TransformerMixin):
@@ -1004,11 +983,6 @@ class OrdinalEncoder(BaseEstimator, TransformerMixin):
 
         big = isinstance(X, dd.DataFrame)
 
-        if big:
-            divisions = np.array(X.divisions)
-            divisions[-1] = divisions[-1] + 1
-            chunks = tuple(divisions[1:] - divisions[:-1])
-
         X = X.copy()
         for col in self.categorical_columns_:
             if _HAS_CTD:
@@ -1017,15 +991,9 @@ class OrdinalEncoder(BaseEstimator, TransformerMixin):
             else:
                 categories, ordered = self.dtypes_[col]
 
-            # use .values to avoid warning from pandas
-            codes = X[col].values
-
             if big:
-                # dask
-                codes._chunks = (chunks,)
-                # Need a Categorical.from_codes for dask
                 series = (
-                    dd.from_dask_array(codes, columns=col)
+                    X[col]
                     .astype("category")
                     .cat.set_categories(np.arange(len(categories)), ordered=ordered)
                     .cat.rename_categories(categories)
@@ -1036,7 +1004,10 @@ class OrdinalEncoder(BaseEstimator, TransformerMixin):
             else:
                 # pandas
                 series = pd.Series(
-                    pd.Categorical.from_codes(codes, categories, ordered=ordered),
+                    pd.Categorical.from_codes(
+                        X[col].values, categories, ordered=ordered
+                    ),
+                    index=X.index,
                     name=col,
                 )
 
