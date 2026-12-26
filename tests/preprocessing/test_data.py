@@ -480,6 +480,29 @@ class TestDummyEncoder:
         # This fails w/ dtype of col A differ int64 vs pyarrow[string]
         assert_eq_df(df, de.inverse_transform(de.transform(df).values))
 
+    @pytest.mark.parametrize("drop_first", [False, True])
+    @pytest.mark.parametrize("categories", [[3, 2, 1], [1, 2, 3, 4], [1, 2, 4]])
+    def test_inverse_transform_refit_before_compute(self, drop_first, categories):
+        df = pd.DataFrame(
+            {
+                "a": pd.Categorical([1, 2, 1, 2], categories=[1, 2, 3]),
+                "b": [3, 4, 5, 6],
+            }
+        )
+        train = dd.from_pandas(df, npartitions=2)
+        encoder = dpp.DummyEncoder(drop_first=drop_first).fit(train)
+        decoded = encoder.inverse_transform(encoder.transform(train))
+
+        other = df.copy()
+        other["a"] = other["a"].cat.set_categories(categories)
+        new_train = dd.from_pandas(other, npartitions=2)
+        encoder.fit(new_train)
+        new_decoded = encoder.inverse_transform(encoder.transform(new_train))
+
+        original_result, new_result = compute(decoded, new_decoded)
+        tm.assert_frame_equal(original_result, df)
+        tm.assert_frame_equal(new_result, other)
+
 
 class TestOrdinalEncoder:
     @pytest.mark.parametrize("daskify", [False, True])
@@ -546,6 +569,46 @@ class TestOrdinalEncoder:
         # assert_eq_df(df, enc.inverse_transform(enc.transform(df).values))
         result = (enc.inverse_transform(enc.transform(df).values)).compute()
         assert_eq_df(result, df)
+
+
+@pytest.mark.parametrize("npartitions", [None, 1, 2, 3])
+@pytest.mark.parametrize(
+    "index",
+    [
+        pd.RangeIndex(6),
+        pd.Index([10, 11, 12, 13, 14, 15]),
+        pd.Index([1, 3, 10, 18, 30, 50]),
+        pd.Index([1, 1, 3, 3, 5, 5]),
+        pd.date_range("2025-01-01", periods=6, freq="D"),
+        pd.Index([4, 1, 3, 0, 3, 2]),
+    ],
+    ids=["range", "offset", "gapped", "duplicate", "datetime", "unknown"],
+)
+@pytest.mark.parametrize("encoder", ["dummy", "dummy_drop_first", "ordinal"])
+def test_encoder_inverse_transform_preserves_index(encoder, index, npartitions):
+    frame = pd.DataFrame(
+        {
+            "A": pd.Categorical([2, 1, 3, 2, 1, 3], categories=[1, 2, 3], ordered=True),
+            "B": pd.Categorical([4, 5, 4, 5, 4, 5], categories=[4, 5, 6]),
+            "D": [5, 4, 3, 2, 1, 0],
+        },
+        index=index.rename("row"),
+    )
+    if encoder == "ordinal":
+        enc = dpp.OrdinalEncoder()
+    else:
+        enc = dpp.DummyEncoder(drop_first=encoder == "dummy_drop_first")
+    X = frame if npartitions is None else dd.from_pandas(frame, npartitions, sort=False)
+    transformed = enc.fit_transform(X)
+    tasks = []
+    with dask.callbacks.Callback(pretask=lambda *args: tasks.append(args[0])):
+        result = enc.inverse_transform(transformed)
+    assert not tasks
+    if npartitions is not None:
+        assert result.divisions == X.divisions
+        assert result.npartitions == X.npartitions
+        result = result.compute(scheduler="synchronous")
+    tm.assert_frame_equal(result, frame)
 
 
 class TestPolynomialFeatures:
