@@ -1,6 +1,7 @@
 from __future__ import division
 
 import collections
+import copy
 import multiprocessing
 import numbers
 from collections import OrderedDict
@@ -779,8 +780,11 @@ class DummyEncoder(BaseEstimator, TransformerMixin):
         if isinstance(X, dd.DataFrame):
             # Divisions are index bounds, not partition lengths. Decode locally
             # to preserve each partition's labels, including unknown divisions.
+            # Capture the fitted state now; a later refit must not alter
+            # an already constructed lazy inverse transformation.
+            encoder = copy.copy(self)
             return X.map_partitions(
-                self.inverse_transform, meta=self.inverse_transform(X._meta)
+                encoder.inverse_transform, meta=encoder.inverse_transform(X._meta)
             )
 
         non_cat = X[list(self.non_categorical_columns_)]

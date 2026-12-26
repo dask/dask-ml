@@ -480,6 +480,29 @@ class TestDummyEncoder:
         # This fails w/ dtype of col A differ int64 vs pyarrow[string]
         assert_eq_df(df, de.inverse_transform(de.transform(df).values))
 
+    @pytest.mark.parametrize("drop_first", [False, True])
+    @pytest.mark.parametrize("categories", [[3, 2, 1], [1, 2, 3, 4], [1, 2, 4]])
+    def test_inverse_transform_refit_before_compute(self, drop_first, categories):
+        df = pd.DataFrame(
+            {
+                "a": pd.Categorical([1, 2, 1, 2], categories=[1, 2, 3]),
+                "b": [3, 4, 5, 6],
+            }
+        )
+        train = dd.from_pandas(df, npartitions=2)
+        encoder = dpp.DummyEncoder(drop_first=drop_first).fit(train)
+        decoded = encoder.inverse_transform(encoder.transform(train))
+
+        other = df.copy()
+        other["a"] = other["a"].cat.set_categories(categories)
+        new_train = dd.from_pandas(other, npartitions=2)
+        encoder.fit(new_train)
+        new_decoded = encoder.inverse_transform(encoder.transform(new_train))
+
+        original_result, new_result = compute(decoded, new_decoded)
+        tm.assert_frame_equal(original_result, df)
+        tm.assert_frame_equal(new_result, other)
+
 
 class TestOrdinalEncoder:
     @pytest.mark.parametrize("daskify", [False, True])
