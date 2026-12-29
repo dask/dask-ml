@@ -126,6 +126,14 @@ class MinMaxScaler(sklearn.preprocessing.MinMaxScaler):
         y: Optional[Union[ArrayLike, SeriesType]] = None,
     ) -> "MinMaxScaler":
         self._reset()
+        if X.ndim != 2:
+            msg = f"Expected 2D array, got {X.ndim}D input instead."
+            if X.ndim == 1:
+                msg += (
+                    " Reshape the array to (-1, 1) for a single feature "
+                    "or (1, -1) for a single sample, or use a DataFrame."
+                )
+            raise ValueError(msg)
         attributes = OrderedDict()
         feature_range = self.feature_range
 

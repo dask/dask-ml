@@ -113,6 +113,49 @@ class TestStandardScaler:
 
 
 class TestMinMaxScaler:
+    @pytest.mark.parametrize("kind", ["numpy", "pandas", "dask-array", "dask-series"])
+    def test_fit_rejects_1d_input(self, kind):
+        data = np.arange(10)
+        inputs = {
+            "numpy": data,
+            "pandas": pd.Series(data),
+            "dask-array": da.from_array(data, chunks=5),
+            "dask-series": dd.from_pandas(pd.Series(data), npartitions=2),
+        }
+
+        scaler = dpp.MinMaxScaler()
+        with pytest.raises(ValueError, match="Expected 2D array, got 1D"):
+            scaler.fit(inputs[kind])
+
+        assert not hasattr(scaler, "scale_")
+
+    @pytest.mark.parametrize("shape", [(), (2, 3, 4)])
+    @pytest.mark.parametrize("lazy", [False, True])
+    def test_fit_rejects_other_dimensions(self, shape, lazy):
+        X = np.ones(shape)
+        if lazy:
+            X = da.from_array(X, chunks=X.shape)
+
+        with pytest.raises(ValueError, match=f"Expected 2D array, got {X.ndim}D"):
+            dpp.MinMaxScaler().fit(X)
+
+    @pytest.mark.parametrize("kind", ["numpy", "pandas", "dask-array", "dask-frame"])
+    def test_fit_single_feature(self, kind):
+        data = np.arange(10, dtype=float).reshape(-1, 1)
+        inputs = {
+            "numpy": data,
+            "pandas": pd.DataFrame(data),
+            "dask-array": da.from_array(data, chunks=(5, 1)),
+            "dask-frame": dd.from_pandas(pd.DataFrame(data), npartitions=2),
+        }
+
+        scaler = dpp.MinMaxScaler()
+        result = scaler.fit_transform(inputs[kind])
+
+        assert scaler.n_features_in_ == 1
+        assert dask.is_dask_collection(result) == kind.startswith("dask")
+        assert_eq_ar(np.asarray(dask.compute(result)[0]), data / 9)
+
     def test_basic(self):
         a = dpp.MinMaxScaler()
         b = spp.MinMaxScaler()
