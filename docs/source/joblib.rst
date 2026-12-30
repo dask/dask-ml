@@ -67,6 +67,26 @@ search as follows:
        search.fit(digits.data, digits.target)
 
 
+A random forest can also use Dask to fit trees in parallel within a
+single estimator. In this example, two local workers share the work.
+Passing the training arrays to ``scatter`` makes them available to the
+workers before fitting starts.
+
+.. code-block:: python
+
+   import joblib
+   from dask.distributed import Client
+   from sklearn.datasets import load_digits
+   from sklearn.ensemble import RandomForestClassifier
+
+   X, y = load_digits(return_X_y=True)
+   forest = RandomForestClassifier(n_estimators=20, random_state=0)
+   with Client(processes=False, n_workers=2, threads_per_worker=1) as client:
+       with joblib.parallel_backend("dask", scatter=[X, y]):
+           forest.fit(X, y)
+
+   assert len(forest.estimators_) == 20
+
 Note that the Dask joblib backend is useful for scaling out CPU-bound workloads;
 workloads with datasets that fit in RAM, but have many individual operations
 that can be done in parallel. To scale out to RAM-bound workloads
